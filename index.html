@@ -73,7 +73,7 @@ const today=()=>iso(new Date());
 const dow=s=>(day(s).getDay()+6)%7; /* Monday = 0 */
 const monday=s=>addDays(s,-dow(s));
 const DAYS=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-const fmt=(s,o={weekday:'short',month:'short',day:'numeric'})=>day(s).toLocaleDateString('en-US',o);
+const fmt=(s,o)=>day(s).toLocaleDateString('en-US',o||(s.slice(0,4)===String(new Date().getFullYear())?{weekday:'short',month:'short',day:'numeric'}:{month:'short',day:'numeric',year:'numeric'}));
 const num=v=>{if(v===''||v==null)return null;const n=Number(String(v).replace(',','.'));return Number.isFinite(n)?n:null};
 const clone=o=>JSON.parse(JSON.stringify(o));
 
@@ -166,7 +166,7 @@ function setText(st,uni){
 }
 function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(t._h);t._h=setTimeout(()=>t.hidden=true,3200)}
 /* ---------- view state ---------- */
-const ui={tab:'today',openSession:null,more:new Set(),cal:'month',calDate:today(),hist:'calendar',exId:null,metric:'best',setupKey:'',routine:'schedule'};
+const ui={tab:'today',openSession:null,more:new Set(),cal:'month',calDate:today(),hist:'calendar',exId:null,metric:'best',setupKey:'',range:'recent',routine:'schedule'};
 const TABS=[['today','Today'],['routines','Routines'],['progress','Progress'],['history','History'],['settings','Settings']];
 const act={}; /* click handlers by data-a */
 function render(){
@@ -342,10 +342,10 @@ function chart(points,{bar=false,unit=''}={}){
  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Chart. Highest value ${max} ${esc(unit)}">`;
  for(const v of [0,max])s+=`<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--line)"/><text x="0" y="${y(v)+3}">${v}</text>`;
  if(!bar&&n>1)s+=`<polyline fill="none" style="stroke:var(--accent);stroke-width:2.5" points="${points.map((p,i)=>x(i)+','+y(p.v)).join(' ')}"/>`;
- const step=Math.ceil(n/6);
+ const step=Math.ceil(n/6),bw=Math.min(20,(W-L-8)/n*.7);
  points.forEach((p,i)=>{const tip=`${p.label}: ${p.v} ${unit}`;
-  s+=bar?`<rect data-a="tip" data-t="${esc(tip)}" x="${x(i)-10}" width="20" y="${y(p.v)}" height="${H-B-y(p.v)}" rx="3" style="fill:var(--accent)"><title>${esc(tip)}</title></rect>`
-        :`<circle data-a="tip" data-t="${esc(tip)}" cx="${x(i)}" cy="${y(p.v)}" r="5" style="fill:var(--accent)"><title>${esc(tip)}</title></circle>`;
+  s+=bar?`<rect data-a="tip" data-t="${esc(tip)}" x="${x(i)-bw/2}" width="${bw}" y="${y(p.v)}" height="${H-B-y(p.v)}" rx="3" style="fill:var(--accent)"><title>${esc(tip)}</title></rect>`
+        :`<circle data-a="tip" data-t="${esc(tip)}" cx="${x(i)}" cy="${y(p.v)}" r="${n>30?3:5}" style="fill:var(--accent)"><title>${esc(tip)}</title></circle>`;
   if(n<=12&&p.v)s+=`<text x="${x(i)}" y="${y(p.v)-7}" text-anchor="middle">${p.v}</text>`;
   if((n-1-i)%step===0)s+=`<text x="${x(i)}" y="${H-4}" text-anchor="middle">${esc(p.label)}</text>`});
  return s+'</svg>';
@@ -353,6 +353,20 @@ function chart(points,{bar=false,unit=''}={}){
 act.tip=d=>toast(d.t);
 
 /* ---------- PROGRESS ---------- */
+const monthLabel=k=>fmt(k+'-01',{month:'short'})+" '"+k.slice(2,4);
+function monthsFrom(first){ /* 'YYYY-MM' keys from first to this month */
+ const out=[],end=today().slice(0,7);let[y,m]=first.split('-').map(Number);
+ for(let k=first.slice(0,7);k<=end;k=y+'-'+pad(m)){out.push(k);if(++m>12){m=1;y++}}
+ return out;
+}
+const yearAgo=()=>{const d=day(today().slice(0,7)+'-01');d.setMonth(d.getMonth()-11);return iso(d).slice(0,7)};
+function longChart(d){ /* finished workouts for 1 year or all time */
+ let keys=monthsFrom(yearAgo()),byYear=false;
+ if(ui.range==='all'){const first=d[d.length-1].date.slice(0,7);keys=monthsFrom(first<yearAgo()?first:yearAgo());if(keys.length>24){byYear=true;keys=[...new Set(keys.map(k=>k.slice(0,4)))]}}
+ const pts=keys.map(k=>({label:byYear?k:monthLabel(k),v:d.filter(s=>s.date.startsWith(k)).length}));
+ return `<div class="card"><b>Workouts per ${byYear?'year':'month'}</b>${chart(pts,{bar:true,unit:'workouts'})}</div>`;
+}
+act.range=d=>{ui.range=d.v;render()};
 function history(exId){ /* oldest first */
  return doneSessions().reverse().map(s=>{const es=performed(s).filter(e=>e.exId===exId);return es.length?{date:s.date,name:es[0].name,uni:es[0].uni,sets:es.flatMap(e=>e.sets)}:null}).filter(Boolean);
 }
@@ -383,10 +397,12 @@ function exercisePanel(){
  const pts=h.map(x=>{const sets=x.sets.filter(st=>!ui.setupKey||keyOf(st)===ui.setupKey);let v=null;
   const r=sets.flatMap(st=>repsOf(st,x.uni)),w=sets.map(st=>num(st.weight)).filter(n=>n!=null);
   if(ui.metric==='best'&&r.length)v=Math.max(...r);if(ui.metric==='total'&&r.length)v=r.reduce((a,b)=>a+b,0);if(ui.metric==='weight'&&w.length)v=Math.max(...w);if(ui.metric==='sets'&&sets.length)v=sets.length;
-  return v==null?null:{v,label:fmt(x.date,{month:'numeric',day:'numeric'})}}).filter(Boolean).slice(-20);
+  return v==null?null:{v,date:x.date,label:fmt(x.date,{month:'numeric',day:'numeric'})}}).filter(Boolean);
+ let shown=pts.slice(-20);
+ if(ui.range!=='recent'){const best=new Map();for(const p of pts){const k=p.date.slice(0,7);if((ui.range==='all'||k>=yearAgo())&&!(best.get(k)>=p.v))best.set(k,p.v)}shown=[...best].map(([k,v])=>({v,label:monthLabel(k)}))}
  return `<label for="exsel">Exercise</label><select id="exsel" data-g="exsel">${list.map(([i,n])=>`<option value="${i}" ${i===ui.exId?'selected':''}>${esc(n)}</option>`).join('')}</select>
  <div class="row" style="margin-top:8px"><select class="grow" data-g="metric" aria-label="What to chart">${Object.entries(M).map(([k,v])=>`<option value="${k}" ${k===ui.metric?'selected':''}>${v[0]}</option>`).join('')}</select><select class="grow" data-g="setup" aria-label="Weight or band"><option value="">All weights and bands</option>${keys.map(k=>`<option ${k===ui.setupKey?'selected':''}>${esc(k)}</option>`).join('')}</select></div>
- <div class="card" style="margin-top:8px">${chart(pts,{unit:M[ui.metric][1]})}<div class="small mute">Pick one weight or band to compare like with like.</div></div>
+ <div class="card" style="margin-top:8px">${ui.range==='recent'?'':'<b>Best session in each month</b>'}${chart(shown,{unit:M[ui.metric][1]})}<div class="small mute">Pick one weight or band to compare like with like.</div></div>
  <div class="card"><b>Change since last time</b><div class="small">${esc(comparison(ui.exId)).replace(/\n/g,'<br>')}</div></div>
  <div class="card scroll"><b>Personal records</b><table><tr><th>Weight or band</th><th>Most reps</th><th>Date</th></tr>${records(ui.exId).map(r=>`<tr><td>${esc(r.key)}</td><td>${recText(r)}</td><td>${fmt(r.date)}</td></tr>`).join('')||'<tr><td colspan="3">No reps recorded yet.</td></tr>'}</table></div>
  <h2>Every session</h2>${h.slice().reverse().map(x=>`<div class="card"><b>${fmt(x.date,{month:'short',day:'numeric',year:'numeric'})}</b><div class="small">${x.sets.map((s,i)=>esc((i+1)+'. '+setText(s,x.uni))).join('<br>')}</div></div>`).join('')}`;
@@ -400,7 +416,7 @@ views.progress=()=>{
  for(let i=7;i>=0;i--){const a=addDays(monday(t),-7*i),b=addDays(a,6);weeks.push({label:fmt(a,{month:'numeric',day:'numeric'}),v:d.filter(s=>s.date>=a&&s.date<=b).length})}
  for(let i=5;i>=0;i--){const m=day(t.slice(0,7)+'-01');m.setMonth(m.getMonth()-i);const k=iso(m).slice(0,7);months.push({label:fmt(iso(m),{month:'short'}),v:d.filter(s=>s.date.startsWith(k)).length})}
  return `<h1>Progress</h1><div class="stats" style="margin-top:10px"><div class="card"><div class="num">${d.length}</div><div class="small mute">finished workouts</div></div><div class="card"><div class="num">${sets}</div><div class="small mute">sets logged</div></div><div class="card"><div class="num">${d.filter(s=>s.date>=monday(t)).length}</div><div class="small mute">workouts this week</div></div><div class="card"><div class="num">${plan?Math.round(hit/plan*100)+'%':'–'}</div><div class="small mute">${plan?`consistency: ${hit} of ${plan} planned days, last 4 weeks`:'consistency shows after your first planned day'}</div></div></div>`+
- (d.length?`<div class="card"><b>Workouts per week</b>${chart(weeks,{bar:true,unit:'workouts'})}</div><div class="card"><b>Workouts per month</b>${chart(months,{bar:true,unit:'workouts'})}</div>`:'')+
+ (d.length?`<h2>Charts</h2><div class="row" style="margin-bottom:10px">${[['recent','Recent'],['year','1 year'],['all','All time']].map(([k,n])=>`<button class="grow" data-a="range" data-v="${k}" aria-pressed="${ui.range===k}">${n}</button>`).join('')}</div>`+(ui.range==='recent'?`<div class="card"><b>Workouts per week</b>${chart(weeks,{bar:true,unit:'workouts'})}</div><div class="card"><b>Workouts per month</b>${chart(months,{bar:true,unit:'workouts'})}</div>`:longChart(d)):'')+
  `<h2>By exercise</h2>`+exercisePanel();
 };
 
